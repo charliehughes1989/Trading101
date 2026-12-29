@@ -44,7 +44,19 @@ table{width:100%;border-collapse:collapse;min-width:700px}th,td{padding:9px;bord
 <select id="btTf"><option value="5m">5m</option><option value="15m">15m</option><option value="1h">1h</option></select>
 <button id="btBtn">Run backtest</button><div id="btOut" class="small">Not run yet.</div></div>
 
-<div class="card"><h2>Latest crypto news</h2><div id="news">Loading...</div></div>
+
+<div class="card"><h2>AI Trading Bots</h2>
+<p class="small">Paper mode: bots trade simulated money on live prices so we can prove the strategy before risking real ETH. Real-money execution stays locked until the contract is deployed and tested on Sepolia.</p>
+<button id="startBots">Start all bots</button>
+<button class="grey" id="stopBots">Stop bots</button>
+<div class="grid" style="margin-top:12px">
+<div class="card"><h3>Trend Bot</h3><div id="botTrend">Stopped</div><div class="small" id="botTrendStats">Balance $1000 | P&L $0 | Trades 0</div></div>
+<div class="card"><h3>Mean Reversion Bot</h3><div id="botMean">Stopped</div><div class="small" id="botMeanStats">Balance $1000 | P&L $0 | Trades 0</div></div>
+<div class="card"><h3>Arbitrage Bot</h3><div id="botArb">Stopped</div><div class="small" id="botArbStats">Waiting for net profit above 0.001 ETH</div></div>
+</div>
+<div class="big" style="margin-top:12px">Total paper P&L: <span id="botTotal">$0.00</span></div>
+<pre id="botLog"></pre></div>
+<div class="card"><h2>24/7 Bot Server</h2><p class="small">Paste your hosted server address here. Server scans 24/7. MetaMask mode sends proposals to approve. Auto mode uses dedicated bot wallet on server.</p><input id="backendUrl" placeholder="https://your-server.example.com" style="width:70%;padding:10px;border-radius:8px"><button id="connectBackend">Connect server</button><div id="backendStatus" class="small">Server not connected.</div><div id="proposals"></div></div><div class="card"><h2>Latest crypto news</h2><div id="news">Loading...</div></div>
 <div class="card"><h2>System log</h2><pre id="log"></pre></div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
@@ -156,4 +168,97 @@ async function loadNews(){try{
 scan();loadChart();loadNews();
 setInterval(()=>{scan();loadChart();},30000);
 log("AIBOT loaded. Single-file build, no build step needed.");
+</script>
+<script>
+(function(){
+let running=false,timer=null;
+const bots={
+ trend:{bal:1000,pnl:0,trades:0,pos:null,el:"botTrend",stats:"botTrendStats"},
+ mean:{bal:1000,pnl:0,trades:0,pos:null,el:"botMean",stats:"botMeanStats"}
+};
+function blog(m){const el=document.getElementById("botLog");
+ el.textContent="["+new Date().toLocaleTimeString()+"] "+m+"\n"+el.textContent;}
+function render(){
+ let total=0;
+ for(const k in bots){const b=bots[k];total+=b.pnl;
+  document.getElementById(b.stats).textContent="Balance $"+b.bal.toFixed(2)+" | P&L $"+b.pnl.toFixed(2)+" | Trades "+b.trades;
+  document.getElementById(b.el).innerHTML=!running?"Stopped":(b.pos?
+   '<span class="'+(b.pos.side==="LONG"?"green":"red")+'">'+b.pos.side+" @ $"+b.pos.entry.toFixed(2)+"</span>":"Scanning for setup...");}
+ const t=document.getElementById("botTotal");
+ t.textContent="$"+total.toFixed(2);t.className=total>=0?"green":"red";
+}
+function closePos(b,price,name,reason){
+ const mv=(price-b.pos.entry)/b.pos.entry*(b.pos.side==="LONG"?1:-1);
+ const profit=b.pos.size*mv-b.pos.size*0.0025;
+ b.bal+=profit;b.pnl+=profit;b.trades++;
+ blog(name+" closed "+b.pos.side+" ("+reason+") profit $"+profit.toFixed(2));
+ b.pos=null;
+}
+async function tick(){
+ try{
+  const k=await(await fetch("https://api.binance.com/api/v3/klines?symbol=ETHUSDT&interval=1m&limit=80")).json();
+  const cs=k.map(c=>+c[4]),price=cs[cs.length-1],i=cs.length-1;
+  const e9=ema(cs,9),e21=ema(cs,21),r=rsi(cs,i);
+  // Trend bot
+  let b=bots.trend;
+  if(b.pos){const mv=(price-b.pos.entry)/b.pos.entry*(b.pos.side==="LONG"?1:-1);
+   if(mv>=0.008)closePos(b,price,"Trend Bot","take profit");
+   else if(mv<=-0.004)closePos(b,price,"Trend Bot","stop loss");}
+  if(running&&!b.pos){
+   if(e9[i]>e21[i]&&r<68){b.pos={side:"LONG",entry:price,size:b.bal*0.25};blog("Trend Bot LONG @ $"+price.toFixed(2)+" RSI "+r.toFixed(0));}
+   else if(e9[i]<e21[i]&&r>32){b.pos={side:"SHORT",entry:price,size:b.bal*0.25};blog("Trend Bot SHORT @ $"+price.toFixed(2)+" RSI "+r.toFixed(0));}}
+  // Mean reversion bot
+  b=bots.mean;
+  if(b.pos){const mv=(price-b.pos.entry)/b.pos.entry*(b.pos.side==="LONG"?1:-1);
+   if(mv>=0.005)closePos(b,price,"Mean Bot","take profit");
+   else if(mv<=-0.005)closePos(b,price,"Mean Bot","stop loss");}
+  if(running&&!b.pos){
+   if(r<30){b.pos={side:"LONG",entry:price,size:b.bal*0.25};blog("Mean Bot LONG oversold RSI "+r.toFixed(0));}
+   else if(r>70){b.pos={side:"SHORT",entry:price,size:b.bal*0.25};blog("Mean Bot SHORT overbought RSI "+r.toFixed(0));}}
+  // Arbitrage bot reads scanner result
+  const best=document.getElementById("best").textContent;
+  const m=best.match(/(-?\d+\.\d+) ETH/);
+  const arbEl=document.getElementById("botArb");
+  if(!running)arbEl.textContent="Stopped";
+  else if(m&&parseFloat(m[1])>=0.001){
+   arbEl.innerHTML='<span class="green">Opportunity found: '+m[1]+' ETH net</span>';
+   document.getElementById("botArbStats").textContent="Would execute, but mainnet trading is locked until Sepolia testing is complete.";
+   blog("Arbitrage Bot found "+m[1]+" ETH net opportunity (execution locked)");
+  }else{
+   arbEl.textContent="Scanning DEX prices...";
+   document.getElementById("botArbStats").textContent="Best net so far: "+(m?m[1]:"?")+" ETH. Needs 0.001+ after gas/fees.";
+  }
+  render();
+ }catch(e){blog("Bot tick error: "+e.message);}
+}
+document.getElementById("startBots").onclick=()=>{
+ if(stopped){alert("Emergency STOP is on. Release it first.");return;}
+ running=true;blog("All bots started in paper mode");tick();
+ timer=setInterval(tick,15000);render();};
+document.getElementById("stopBots").onclick=()=>{
+ running=false;clearInterval(timer);blog("Bots stopped. Open paper positions held, no new trades.");render();};
+render();
+})();
+</script>
+<script>
+(function(){var saved=localStorage.getItem("aibot_backend");
+if(saved)document.getElementById("backendUrl").value=saved;var timer=null;
+async function poll(base){try{
+ var s=await(await fetch(base+"/api/status")).json();
+ document.getElementById("backendStatus").innerHTML="Server <b>"+(s.running?"RUNNING":"STOPPED")+"</b> Mode <b>"+s.mode+"</b> Live <b>"+s.liveTrading+"</b><br>Paper P&L $"+s.paper.pnl.toFixed(2)+" Trades "+s.paper.trades+"<br>Best arb net "+s.bestArbNetEth.toFixed(6)+" ETH Scans "+s.scans;
+ var p=await(await fetch(base+"/api/proposals")).json();window._proposals=p.proposals;
+ document.getElementById("proposals").innerHTML=p.proposals.map(function(x,i){return "<p>"+x.pair+" "+x.route+" net "+x.netProfitEth.toFixed(6)+' ETH <button onclick="approveProposal('+i+')">Approve in MetaMask</button></p>';}).join("")||'<p class="small">No proposals clearing 0.001 ETH net.</p>';
+}catch(e){document.getElementById("backendStatus").textContent="Cannot reach server: "+e.message;}}
+window.approveProposal=async function(i){var p=window._proposals[i];
+ if(!window.ethereum){alert("Install MetaMask");return;}
+ if(!p.contractAddress){alert("Deploy contract on Sepolia first, set CONTRACT_ADDRESS on server.");return;}
+ try{var provider=new ethers.BrowserProvider(window.ethereum);var signer=await provider.getSigner();
+ var c=new ethers.Contract(p.contractAddress,["function startArbitrage(address,uint256,address,uint24,bool,uint256)"],signer);
+ var tx=await c.startArbitrage(p.asset,ethers.parseEther(String(p.capitalEth)),p.tokenOut,p.fee,p.uniFirst,ethers.parseEther("0.001"));
+ alert("Sent: "+tx.hash);}catch(e){alert("Failed: "+(e.shortMessage||e.message));}};
+document.getElementById("connectBackend").onclick=function(){
+ var base=document.getElementById("backendUrl").value.replace(/\/$/,"");
+ localStorage.setItem("aibot_backend",base);clearInterval(timer);poll(base);
+ timer=setInterval(function(){poll(base);},15000);};
+if(saved)document.getElementById("connectBackend").click();})();
 </script></body></html>
