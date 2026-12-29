@@ -1,7 +1,159 @@
-<!DOCTYPE html><html><head><meta charset="utf-8"><title>AIBOT TEST</title></head>
-<body style="background:#050914;color:#22c55e;font-family:Arial;text-align:center;padding-top:80px">
-<h1 style="font-size:64px">AIBOT IS LOADING</h1>
-<p style="color:white;font-size:24px">If you can see this, GitHub Pages is serving the right file.</p>
-<p id="t" style="color:#facc15;font-size:20px"></p>
-<script>document.getElementById("t").textContent="JavaScript works: "+new Date().toLocaleTimeString();</script>
-</body></html>
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AIBOT</title>
+<style>
+body{font-family:system-ui,Arial;background:#050914;color:#e8eefc;margin:0;padding:18px}
+.wrap{max-width:1100px;margin:auto}.card{background:#121c31;border:1px solid #22304f;border-radius:16px;padding:18px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}.grid .card{margin:0}
+.big{font-size:26px;font-weight:800}.green{color:#22c55e}.red{color:#ef4444}.small{opacity:.82;font-size:14px;line-height:1.45}
+.badge{background:#1e293b;padding:6px 11px;border-radius:999px;margin:4px;font-size:13px;display:inline-block}
+.badge.greenb{background:#14532d}.badge.redb{background:#7f1d1d}
+button{background:#f6851b;color:#fff;border:0;padding:12px 16px;border-radius:10px;cursor:pointer;margin:5px;font-weight:700}
+button.grey{background:#334155}button.danger{background:#dc2626}
+canvas{width:100%;height:320px;background:#050914;border-radius:12px}
+table{width:100%;border-collapse:collapse;min-width:700px}th,td{padding:9px;border-bottom:1px solid #22304f;text-align:left}
+.tableWrap{overflow-x:auto}pre{white-space:pre-wrap;background:#050914;padding:12px;border-radius:10px;max-height:220px;overflow:auto}
+.mono{word-break:break-all}a{color:#9ecbff}select,input{background:#050914;color:#fff;border:1px solid #334155;padding:9px;border-radius:8px}
+</style></head><body><div class="wrap">
+<header><h1 style="font-size:42px;margin:0">AIBOT</h1>
+<span class="badge greenb">Scanner live</span><span class="badge redb">Mainnet trading disabled</span><span class="badge">Sepolia default</span></header>
+
+<div class="grid">
+<div class="card"><h2>Wallet</h2><div id="wallet">Not connected</div>
+<button id="connectBtn">Connect MetaMask</button>
+<button class="grey" id="sepoliaBtn">Switch to Sepolia</button>
+<button class="grey" id="disconnectBtn">Disconnect</button>
+<p class="small">Never enter a recovery phrase or private key.</p></div>
+<div class="card"><h2>Capital controls</h2><p class="big">0.05 ETH max</p>
+<p>Min net profit: 0.001 ETH<br>Daily loss limit: 0.005 ETH<br>Max gas: 0.002 ETH</p>
+<button class="danger" id="stopBtn">STOP TRADING</button><div class="small" id="stopState">Emergency stop: off</div></div>
+<div class="card"><h2>Market</h2><div class="big" id="price">-</div><div id="signal">-</div><div class="small" id="marketNote"></div></div>
+<div class="card"><h2>Best opportunity</h2><div id="best">Scanning...</div></div>
+</div>
+
+<div class="card"><h2>Live ETH chart</h2><canvas id="chart" width="1040" height="320"></canvas>
+<p class="small">5m candles, EMA9 green, EMA21 yellow.</p></div>
+
+<div class="card"><h2>DEX arbitrage opportunities</h2>
+<button id="scanBtn">Scan now</button>
+<div class="tableWrap"><table><thead><tr><th>Pair</th><th>Route</th><th>Gas est.</th><th>Net profit</th><th>Status</th></tr></thead>
+<tbody id="opps"></tbody></table></div>
+<p class="small">Uniswap V3 vs SushiSwap V2 read-only quotes. Net includes DEX fees, price impact, slippage, gas, Aave premium and failed-tx allowance.</p></div>
+
+<div class="card"><h2>Backtesting</h2>
+<select id="btTf"><option value="5m">5m</option><option value="15m">15m</option><option value="1h">1h</option></select>
+<button id="btBtn">Run backtest</button><div id="btOut" class="small">Not run yet.</div></div>
+
+<div class="card"><h2>Latest crypto news</h2><div id="news">Loading...</div></div>
+<div class="card"><h2>System log</h2><pre id="log"></pre></div>
+</div>
+<script src="https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.umd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let stopped=false,account=null;
+function log(m){$("log").textContent="["+new Date().toLocaleTimeString()+"] "+m+"\n"+$("log").textContent;}
+function ema(d,p){const k=2/(p+1);let o=[],prev=d[0];d.forEach((v,i)=>{prev=i?v*k+prev*(1-k):v;o.push(prev);});return o;}
+function rsi(d,end,p=14){let g=0,l=0;for(let i=end-p+1;i<=end;i++){const x=d[i]-d[i-1];x>0?g+=x:l-=x;}return l===0?100:100-100/(1+g/l);}
+$("connectBtn").onclick=async()=>{try{
+ if(!window.ethereum){alert("Install MetaMask");return;}
+ const a=await ethereum.request({method:"eth_requestAccounts"});account=a[0];
+ const provider=new ethers.BrowserProvider(window.ethereum);
+ const net=await provider.getNetwork();const bal=await provider.getBalance(account);
+ const names={11155111:"Ethereum Sepolia",1:"Ethereum Mainnet",42161:"Arbitrum One"};
+ $("wallet").innerHTML='<span class="mono">'+account+'</span><div class="big">'+Number(ethers.formatEther(bal)).toFixed(6)+' ETH</div>'+(names[Number(net.chainId)]||("Chain "+net.chainId));
+ log("Connected "+account+" chain "+net.chainId);
+}catch(e){log("Connect failed: "+e.message);}};
+$("sepoliaBtn").onclick=async()=>{try{await ethereum.request({method:"wallet_switchEthereumChain",params:[{chainId:"0xaa36a7"}]});log("Switched to Sepolia. Click Connect again to refresh.");}catch(e){log("Switch failed: "+e.message);}};
+$("disconnectBtn").onclick=()=>{account=null;$("wallet").textContent="Not connected";log("Disconnected locally.");};
+if(window.ethereum){ethereum.on("accountsChanged",a=>log("Account changed: "+(a[0]||"none")));
+ ethereum.on("chainChanged",c=>log("Network changed: "+parseInt(c,16)));}
+$("stopBtn").onclick=()=>{stopped=!stopped;$("stopState").textContent="Emergency stop: "+(stopped?"ON - new trades blocked":"off");
+ $("stopBtn").textContent=stopped?"RESUME":"STOP TRADING";log(stopped?"EMERGENCY STOP ON":"Stop released");};
+
+const TOKENS={USDC:["0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",500],USDT:["0xdAC17F958D2ee523a2206206994597C13D831ec7",500],
+WBTC:["0x2260FAC5E5542a773Aa44fBCfeDf7C193bc2C599",3000],LINK:["0x514910771AF9Ca656af840dff83E8264EcF986CA",3000]};
+const WETH="0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2";
+async function scan(){
+ log("Scanning Uniswap vs SushiSwap...");
+ const rpc=new ethers.JsonRpcProvider("https://ethereum-rpc.publicnode.com");
+ const quoter=new ethers.Contract("0xb27308f9F90D607463bb33eA1BeBb41C27CE5AB6",
+  ["function quoteExactInputSingle(address,address,uint24,uint256,uint160) view returns(uint256)"],rpc);
+ const sushi=new ethers.Contract("0xd9e1cE17f2641f24aE83637ab66a2cca9C378B9F",
+  ["function getAmountsOut(uint256,address[]) view returns(uint256[])"],rpc);
+ const capital=0.05,amount=ethers.parseEther("0.05");let rows=[];
+ for(const[sym,[addr,fee]]of Object.entries(TOKENS)){
+  try{
+   const[uniOut,sushiArr,feeData]=await Promise.all([
+    quoter.quoteExactInputSingle(WETH,addr,fee,amount,0),
+    sushi.getAmountsOut(amount,[WETH,addr]),rpc.getFeeData()]);
+   const sushiOut=sushiArr[1];
+   const[backA,backB]=await Promise.all([
+    sushi.getAmountsOut(uniOut,[addr,WETH]),
+    quoter.quoteExactInputSingle(addr,WETH,fee,sushiOut,0)]);
+   const gasEth=350000*Number(ethers.formatUnits(feeData.gasPrice||0n,"gwei"))/1e9;
+   [["Uniswap -> SushiSwap",backA[1]],["SushiSwap -> Uniswap",backB]].forEach(([route,back])=>{
+    const gross=Number(ethers.formatEther(back));
+    const net=gross-capital-gasEth-capital*0.003-capital*0.0005-0.0002;
+    let reason="Allowed";
+    if(stopped)reason="Emergency stop";
+    else if(net<0.001)reason="Rejected: net below 0.001 ETH";
+    else reason="Blocked: mainnet trading disabled";
+    rows.push({pair:"WETH/"+sym,route,gasEth,net,reason});
+   });
+  }catch(e){rows.push({pair:"WETH/"+sym,route:"quote error",gasEth:0,net:0,reason:e.shortMessage||e.message});}
+ }
+ rows.sort((a,b)=>b.net-a.net);
+ $("opps").innerHTML=rows.map(r=>"<tr><td>"+r.pair+"</td><td>"+r.route+"</td><td>"+r.gasEth.toFixed(6)+" ETH</td>"+
+  '<td class="'+(r.net>0?"green":"red")+'">'+r.net.toFixed(6)+" ETH</td><td>"+r.reason+"</td></tr>").join("");
+ if(rows[0])$("best").innerHTML="<b>"+rows[0].pair+"</b><br>"+rows[0].route+
+  '<div class="big '+(rows[0].net>0?"green":"red")+'">'+rows[0].net.toFixed(6)+" ETH</div>"+
+  '<span class="small">'+rows[0].reason+"</span>";
+ log("Scan complete.");
+}
+$("scanBtn").onclick=scan;
+
+async function loadChart(){
+ const k=await(await fetch("https://api.binance.com/api/v3/klines?symbol=ETHUSDT&interval=5m&limit=160")).json();
+ const candles=k.map(c=>({o:+c[1],h:+c[2],l:+c[3],c:+c[4]})),closes=candles.map(c=>c.c);
+ const price=closes[closes.length-1];$("price").textContent="$"+price.toFixed(2);
+ const e9=ema(closes,9),e21=ema(closes,21),i=closes.length-1;
+ $("signal").textContent=e9[i]>e21[i]?"LONG bias":"SHORT bias";
+ $("signal").className=e9[i]>e21[i]?"green":"red";
+ $("marketNote").textContent="RSI "+rsi(closes,i).toFixed(1)+" | EMA trend "+(e9[i]>e21[i]?"up":"down")+" | heuristic, not trained ML";
+ const cv=$("chart"),ctx=cv.getContext("2d");ctx.clearRect(0,0,cv.width,cv.height);
+ const data=candles.slice(-80),off=candles.length-data.length;
+ let min=Math.min(...data.map(c=>c.l)),max=Math.max(...data.map(c=>c.h));const pad=(max-min)*0.08;min-=pad;max+=pad;
+ const bw=cv.width/data.length,Y=v=>cv.height-((v-min)/(max-min))*cv.height;
+ data.forEach((c,j)=>{const x=j*bw+bw/2;ctx.strokeStyle=c.c>=c.o?"#22c55e":"#ef4444";ctx.fillStyle=ctx.strokeStyle;
+  ctx.beginPath();ctx.moveTo(x,Y(c.h));ctx.lineTo(x,Y(c.l));ctx.stroke();
+  ctx.fillRect(x-bw*0.32,Y(Math.max(c.o,c.c)),bw*0.64,Math.max(1,Y(Math.min(c.o,c.c))-Y(Math.max(c.o,c.c))));});
+ [[e9,"#22c55e"],[e21,"#facc15"]].forEach(([s,col])=>{ctx.strokeStyle=col;ctx.lineWidth=2;ctx.beginPath();
+  data.forEach((c,j)=>{const x=j*bw+bw/2,y=Y(s[off+j]);j?ctx.lineTo(x,y):ctx.moveTo(x,y);});ctx.stroke();});
+}
+$("btBtn").onclick=async()=>{
+ const tf=$("btTf").value;
+ const k=await(await fetch("https://api.binance.com/api/v3/klines?symbol=ETHUSDT&interval="+tf+"&limit=1000")).json();
+ const cs=k.map(c=>+c[4]),e9=ema(cs,9),e21=ema(cs,21);
+ let bal=1000,pos=null,trades=0,wins=0,peak=1000,dd=0,gw=0,gl=0;
+ for(let i=30;i<cs.length;i++){const price=cs[i];
+  if(pos){const mv=(price-pos.entry)/pos.entry*(pos.side==="LONG"?1:-1);
+   if(mv>=0.01||mv<=-0.005){const pr=pos.size*mv-pos.size*0.0025;bal+=pr;trades++;
+    if(pr>0){wins++;gw+=pr;}else gl+=Math.abs(pr);pos=null;}}
+  if(!pos){const r=rsi(cs,i);
+   if(e9[i-1]<=e21[i-1]&&e9[i]>e21[i]&&r<70)pos={side:"LONG",entry:price,size:bal*0.2};
+   else if(e9[i-1]>=e21[i-1]&&e9[i]<e21[i]&&r>30)pos={side:"SHORT",entry:price,size:bal*0.2};}
+  peak=Math.max(peak,bal);dd=Math.max(dd,(peak-bal)/peak*100);}
+ $("btOut").innerHTML=tf+" | 1000 → <b>"+bal.toFixed(2)+"</b> | return "+((bal-1000)/10).toFixed(2)+
+  "% | trades "+trades+" | win "+(trades?Math.round(wins/trades*100):0)+"% | max drawdown "+dd.toFixed(2)+
+  "% | profit factor "+(gl?(gw/gl).toFixed(2):"∞");
+ log("Backtest done "+tf);
+};
+async function loadNews(){try{
+ const d=await(await fetch("https://min-api.cryptocompare.com/data/v2/news/?lang=EN")).json();
+ $("news").innerHTML=(d.Data||[]).slice(0,8).map(n=>'<p><a href="'+n.url+'" target="_blank">'+n.title+
+  '</a><br><span class="small">'+n.source_info.name+"</span></p>").join("");
+}catch(e){$("news").innerHTML='Feed unavailable. <a href="https://www.coindesk.com" target="_blank">CoinDesk</a>';}}
+scan();loadChart();loadNews();
+setInterval(()=>{scan();loadChart();},30000);
+log("AIBOT loaded. Single-file build, no build step needed.");
+</script></body></html>
